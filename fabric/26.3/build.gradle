@@ -47,3 +47,29 @@ java {
     sourceCompatibility = JavaVersion.VERSION_25
     targetCompatibility = JavaVersion.VERSION_25
 }
+
+sourceSets.client.java.srcDir('../../shared/src/main/java')
+
+apply from: '../../gradle/shared-tests.gradle'
+
+// Real Minecraft registry and block-state regression; the old historical
+// 26.4.1 test remains available to the untouched NeoForge port.
+sourceSets {
+    registryRegression {
+        java.srcDir('../../tests/modern-fabric/src')
+        compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.client.runtimeClasspath + sourceSets.main.runtimeClasspath
+    }
+}
+def registryChecks = tasks.register('registryRegression', JavaExec) {
+    group = 'verification'
+    dependsOn tasks.named('registryRegressionClasses')
+    classpath = sourceSets.registryRegression.runtimeClasspath
+    mainClass = 'net.lizistired.cavedust.CaveDustRegistryRegression'
+    systemProperty 'java.awt.headless', 'true'
+}
+tasks.named('check') { dependsOn registryChecks }
+
+sourceSets.main.java.srcDir('../../shared/fabric-all/src/main/java')
+sourceSets.client.java.srcDir('../../shared/fabric-all/src/client/java')
+sourceSets.client.java.srcDir('../../shared/fabric-26/src/client/java')

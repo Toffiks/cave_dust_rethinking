@@ -24,3 +24,6 @@ config/
 # Operating-system files
 .DS_Store
 Thumbs.db
+
+# Local Python release-tool cache
+__pycache__/

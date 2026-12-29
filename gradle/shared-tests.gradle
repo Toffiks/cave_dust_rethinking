@@ -1,0 +1,22 @@
+// Included by active loader targets only. These checks run against the exact
+// shared sources compiled into that target; no Minecraft client/window needed.
+sourceSets {
+    dustSharedTest {
+        java.srcDirs = [file('../../shared/src/test/java')]
+        def code = sourceSets.findByName('client') ?: sourceSets.main
+        compileClasspath += code.output + code.compileClasspath + sourceSets.main.output
+        runtimeClasspath += code.runtimeClasspath + sourceSets.main.runtimeClasspath
+    }
+}
+def sharedChecks = tasks.register('dustSharedRegression', JavaExec) {
+    group = 'verification'
+    description = 'Checks the shared Cave Dust behavior and config preservation.'
+    dependsOn tasks.named('dustSharedTestClasses')
+    classpath = sourceSets.dustSharedTest.runtimeClasspath
+    mainClass = 'net.lizistired.cavedust.shared.DustSharedRegression'
+    systemProperty 'java.awt.headless', 'true'
+}
+tasks.named('check') { dependsOn sharedChecks }
+
+// Identical art, MPL notice and translations are kept once for active targets.
+sourceSets.main.resources.srcDir(file('../../shared/src/main/resources'))

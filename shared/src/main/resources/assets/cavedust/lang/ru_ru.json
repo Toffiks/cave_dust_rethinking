@@ -1,0 +1,22 @@
+{
+  "key.category.cavedust.spook": "Пещерная пыль",
+  "key.cavedust.toggle": "Включить/выключить пыль в пещерах",
+  "key.cavedust.reload": "Перезагрузить настройки Cave Dust Rethinking",
+  "debug.cavedust.toggle.true": "[Пещерная пыль] Частицы включены",
+  "debug.cavedust.toggle.false": "[Пещерная пыль] Частицы отключены",
+  "debug.cavedust.reload": "[Пещерная пыль] Конфигурация перезагружена",
+  "debug.cavedust.reload.failed": "[Пещерная пыль] Не удалось перезагрузить конфигурацию; сохранены прежние настройки",
+  "menu.cavedust.title": "Cave Dust Rethinking",
+  "menu.cavedust.global.false": "Пещерная пыль: отключена",
+  "menu.cavedust.global.true": "Пещерная пыль: включена",
+  "menu.cavedust.global.tooltip.false": "Включить частицы пещерной пыли?",
+  "menu.cavedust.global.tooltip.true": "Отключить частицы пещерной пыли?",
+  "menu.cavedust.width": "Радиус: %s",
+  "menu.cavedust.width.tooltip": "Радиус появления частиц. Большинство появляется рядом по высоте; при увеличении радиуса часть пыли появляется также выше и ниже вас.",
+  "menu.cavedust.reset": "Сброс настроек",
+  "menu.cavedust.reset.tooltip": "Восстановить настройки по умолчанию.",
+  "menu.cavedust.particlemultiplier": "Количество частиц: %s",
+  "menu.cavedust.particlemultiplier.tooltip": "Максимальное число попыток создать частицы за тик на наибольшей глубине.",
+  "menu.cavedust.particle": "Частица: %s",
+  "menu.cavedust.particle.tooltip": "Тип частицы. Нажмите для переключения."
+}

@@ -111,6 +111,11 @@ minecraft {
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 repositories {
+    // Explicit artifact repositories keep MCP's internal library downloader working
+    // when it cannot discover the repositories injected by ForgeGradle.
+    maven { url = 'https://libraries.minecraft.net/' }
+    maven { url = 'https://maven.minecraftforge.net/' }
+    mavenCentral()
     // Put repositories for dependencies here
     // ForgeGradle automatically adds the Forge maven and Maven Central for you
 
@@ -204,3 +209,7 @@ publishing {
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8' // Use the UTF-8 charset for Java compilation
 }
+
+// Independent loader project; shared sources are compiled against this target's Java/MC APIs.
+sourceSets.main.java.srcDirs += [file('../../shared/src/main/java'), file('../../shared/legacy/src/main/java')]
+apply from: '../../gradle/shared-tests.gradle'

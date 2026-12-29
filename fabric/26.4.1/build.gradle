@@ -1,0 +1,75 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+loom {
+    splitEnvironmentSourceSets()
+    mods {
+        "cavedust" {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://api.modrinth.com/maven' }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+    compileOnly "maven.modrinth:modmenu:${project.modmenu_version}"
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = 25
+}
+
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+}
+
+sourceSets.client.java.srcDir('../../shared/src/main/java')
+
+apply from: '../../gradle/shared-tests.gradle'
+
+// Real Minecraft registry and block-state regression; the old historical
+// 26.4.1 test remains available to the untouched NeoForge port.
+sourceSets {
+    registryRegression {
+        java.srcDir('../../tests/modern-fabric/src')
+        compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.client.runtimeClasspath + sourceSets.main.runtimeClasspath
+    }
+}
+def registryChecks = tasks.register('registryRegression', JavaExec) {
+    group = 'verification'
+    dependsOn tasks.named('registryRegressionClasses')
+    classpath = sourceSets.registryRegression.runtimeClasspath
+    mainClass = 'net.lizistired.cavedust.CaveDustRegistryRegression'
+    systemProperty 'java.awt.headless', 'true'
+}
+tasks.named('check') { dependsOn registryChecks }
+
+sourceSets.main.java.srcDir('../../shared/fabric-all/src/main/java')
+sourceSets.client.java.srcDir('../../shared/fabric-all/src/client/java')
+sourceSets.client.java.srcDir('../../shared/fabric-26/src/client/java')

@@ -6,69 +6,67 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.loader.api.FabricLoader;
+import net.lizistired.cavedust.shared.DustMath;
+import net.lizistired.cavedust.shared.DustMotion;
+import net.lizistired.cavedust.shared.DustNativeRate;
+import net.lizistired.cavedust.shared.DustSpawnBudget;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.particle.SpriteSet;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.data.AtlasIds;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
-import net.minecraft.util.RandomSource;
-import org.lwjgl.glfw.GLFW;
-
 import java.nio.file.Path;
 import java.util.Random;
 
-/** Client-side implementation of Cave Dust for Minecraft 1.21.11. */
+/** Client-only native particle spawning. */
 public final class CaveDustClient implements ClientModInitializer {
     public static final String MOD_ID = CaveDustMod.MOD_ID;
-
     private static final Random RANDOM = new Random();
-    private static final double SPAWN_RATE_INCREASE_PER_TICK = 5.0D;
-    private static final double SPAWN_ACCUMULATOR_EPSILON = 1.0E-9D;
-    private static final double MIN_MOVEMENT_SPEED_SQUARED = 0.0004D;
-    private static final double MAX_SPAWN_OFFSET = 2.0D;
-    private static final double SPAWN_OFFSET_SMOOTHING = 0.5D;
-    private static final double MAX_VERTICAL_SPAWN_RADIUS = 3.0D;
     private static final double SPAWN_CENTER_HEIGHT = 1.4D;
-    private static final double MIN_CAMERA_DISTANCE = 1.75D;
     private static final KeyMapping.Category CATEGORY = KeyMapping.Category.register(id("spook"));
     private static final KeyMapping TOGGLE_KEY = KeyBindingHelper.registerKeyBinding(
-            new KeyMapping("key.cavedust.toggle", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_KP_ADD, CATEGORY));
+            new KeyMapping("key.cavedust.toggle", InputConstants.Type.KEYSYM, org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ADD, CATEGORY));
     private static final KeyMapping RELOAD_KEY = KeyBindingHelper.registerKeyBinding(
-            new KeyMapping("key.cavedust.reload", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_KP_ENTER, CATEGORY));
+            new KeyMapping("key.cavedust.reload", InputConstants.Type.KEYSYM, org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER, CATEGORY));
 
     private static CaveDustConfig config;
-    private ClientLevel lastLevel;
-    private double currentSpawnRate;
-    private double spawnAccumulator;
-    private double spawnOffsetX;
-    private double spawnOffsetZ;
+    private CaveDustParticleContext.Session lastSession;
+    private DustSpawnBudget budget = new DustSpawnBudget();
+    private final BlockPos.MutableBlockPos spawnPosition = new BlockPos.MutableBlockPos();
 
     @Override
     public void onInitializeClient() {
         Path configFile = FabricLoader.getInstance().getConfigDir().resolve("cavedust.json");
         config = CaveDustConfig.load(configFile);
+        // Vanilla tickEntities already moved the player; ParticleEngine.tick is next.
+        ClientTickEvents.END_WORLD_TICK.register(this::beforeParticles);
         ClientTickEvents.END_CLIENT_TICK.register(this::createCaveDust);
     }
 
-    private void createCaveDust(Minecraft client) {
-        if (client.level != lastLevel) {
-            resetSpawnRate();
-            lastLevel = client.level;
+    private void beforeParticles(ClientLevel level) {
+        Minecraft client = Minecraft.getInstance();
+        if (client.level != level || client.isPaused() || !level.tickRateManager().runsNormally()) return;
+        CaveDustParticleContext.Session session = CaveDustParticleContext.update(client, config);
+        if (session != lastSession) {
+            budget.reset();
+            budget = new DustSpawnBudget();
+            lastSession = session;
         }
+        budget.tick();
+    }
 
+    private void createCaveDust(Minecraft client) {
         if (client.player == null || client.level == null) {
-            resetSpawnRate();
+            budget.reset();
+            lastSession = null;
             CaveDustParticleContext.clear();
             return;
         }
-
-        CaveDustParticleContext.update(client);
         LocalPlayer player = client.player;
         if (TOGGLE_KEY.consumeClick()) {
             boolean enabled = config.toggleEnabled();
@@ -76,145 +74,108 @@ public final class CaveDustClient implements ClientModInitializer {
             player.displayClientMessage(Component.translatable("debug.cavedust.toggle." + enabled), true);
         }
         if (RELOAD_KEY.consumeClick()) {
-            config.reload();
-            player.displayClientMessage(Component.translatable("debug.cavedust.reload"), true);
+            boolean loaded = config.reload();
+            player.displayClientMessage(Component.translatable(loaded ? "debug.cavedust.reload" : "debug.cavedust.reload.failed"), true);
         }
-
+        CaveDustParticleContext.Session session = CaveDustParticleContext.session();
+        if (session == null || session.level != client.level || session.owner != player) return;
         if (!shouldSpawnDust(client, player)) {
-            resetSpawnRate();
+            budget.resetRate();
             return;
         }
 
-        double targetSpawnRate = depthFactor(player.getBlockY()) * config.particleMultiplier();
-        if (targetSpawnRate <= 0.0D) {
-            resetSpawnRate();
-            return;
-        }
-
-        currentSpawnRate = Math.min(
-                targetSpawnRate,
-                currentSpawnRate + SPAWN_RATE_INCREASE_PER_TICK);
-        spawnAccumulator += currentSpawnRate;
-        int amount = (int) (spawnAccumulator + SPAWN_ACCUMULATOR_EPSILON);
-        spawnAccumulator -= amount;
-        if (spawnAccumulator < 0.0D) {
-            spawnAccumulator = 0.0D;
-        }
-        double movementX = player.getDeltaMovement().x;
-        double movementZ = player.getDeltaMovement().z;
-        double movementSpeedSquared = movementX * movementX + movementZ * movementZ;
-        double targetOffsetX = 0.0D;
-        double targetOffsetZ = 0.0D;
-        if (movementSpeedSquared > MIN_MOVEMENT_SPEED_SQUARED) {
-            double offset = Math.min(MAX_SPAWN_OFFSET, config.width() * 0.2D)
-                    / Math.sqrt(movementSpeedSquared);
-            targetOffsetX = movementX * offset;
-            targetOffsetZ = movementZ * offset;
-        }
-        spawnOffsetX += (targetOffsetX - spawnOffsetX) * SPAWN_OFFSET_SMOOTHING;
-        spawnOffsetZ += (targetOffsetZ - spawnOffsetZ) * SPAWN_OFFSET_SMOOTHING;
-        if (amount == 0) {
-            return;
-        }
         ParticleOptions particle = config.particle();
-        SpriteSet sprites = particle == null ? localSprites(client, config.particleName()) : null;
-        for (int i = 0; i < amount; i++) {
-            spawnMote(client, player, particle, sprites);
-        }
-    }
+        boolean plume = CaveDustConfig.PLUME_PARTICLE_ID.equals(config.particleName());
+        double targetRate = DustMath.depthFactor(player.getY(), config.lowerLimit(), config.upperLimit())
+                * config.particleMultiplier();
+        targetRate = DustNativeRate.adjusted(targetRate, config.particleName(), particle == null,
+                particle != null && particle.getType().getOverrideLimiter(), config.respectVanillaParticleSetting(),
+                switch (client.options.particles().get()) {
+                    case ALL -> 1.0D;
+                    case DECREASED -> 0.6D;
+                    case MINIMAL -> 0.2D;
+                });
+        int amount = budget.attempts(targetRate);
+        if (particle == null && budget.availableThisTick(plume) <= 0) return;
+        if (amount <= 0) return;
 
-    private void resetSpawnRate() {
-        currentSpawnRate = 0.0D;
-        spawnAccumulator = 0.0D;
-        spawnOffsetX = 0.0D;
-        spawnOffsetZ = 0.0D;
+        // A single real atlas sprite lookup per batch; native particles own the sprite.
+        TextureAtlasSprite sprite = particle == null ? localSprite(client, plume) : null;
+        CaveDustParticleContext.PlayerSnapshot snapshot = session.player();
+        for (int i = 0; i < amount; i++) {
+            if (particle == null && budget.availableThisTick(plume) <= 0) break;
+            spawnMote(client, session, snapshot, particle, sprite, plume);
+        }
     }
 
     private boolean shouldSpawnDust(Minecraft client, LocalPlayer player) {
-        if (!config.enabled() || client.isPaused() || player.isUnderWater()) {
+        if (!config.enabled() || client.isPaused() || !client.level.tickRateManager().runsNormally() || player.isUnderWater()) {
             return false;
         }
-        if (client.level.dimensionType().hasFixedTime()) {
-            return false;
-        }
-
+        if (client.level.dimensionType().hasFixedTime()) return false;
         BlockPos position = player.blockPosition();
+        if (!client.level.hasChunk(position.getX() >> 4, position.getZ() >> 4)) return false;
+        // Preserve the 1.21.11 flat-world check.
         if (!config.superflatEnabled()
-                && client.level.getLevelData().getHorizonHeight(client.level) == client.level.getMinY()) {
-            return false;
-        }
-        if (client.level.canSeeSky(position)) {
-            return false;
-        }
-        if (config.seaLevelCheck() && position.getY() + 2 >= client.level.getSeaLevel()) {
-            return false;
-        }
+                && client.level.getLevelData().getHorizonHeight(client.level) == client.level.getMinY()) return false;
+        if (client.level.canSeeSky(position)) return false;
+        if (config.seaLevelCheck() && position.getY() + 2 >= client.level.getSeaLevel()) return false;
         return !client.level.getBiome(position).is(net.minecraft.world.level.biome.Biomes.LUSH_CAVES);
     }
 
-    private double depthFactor(int y) {
-        double upper = config.upperLimit();
-        double lower = config.lowerLimit();
-        double normalized = 1.0D - ((y - lower) / (upper - lower));
-        return Math.max(0.0D, Math.min(1.0D, normalized));
-    }
-
-    private void spawnMote(Minecraft client, LocalPlayer player,
-                           ParticleOptions particle, SpriteSet sprites) {
-        double radius = config.width() * Math.sqrt(RANDOM.nextDouble());
-        double polar = Math.acos(2.0D * RANDOM.nextDouble() - 1.0D);
+    private void spawnMote(Minecraft client, CaveDustParticleContext.Session session,
+                           CaveDustParticleContext.PlayerSnapshot player, ParticleOptions particle,
+                           TextureAtlasSprite sprite, boolean plume) {
+        int width = config.width();
+        double radialRoll = RANDOM.nextDouble();
+        double verticalShare = DustMath.verticalSpawnShare(width);
+        boolean vertical = radialRoll < verticalShare;
+        double radius = DustMath.spawnRadius(width, radialRoll, verticalShare);
+        double horizontalRadius = radius * DustMath.spawnHorizontalScale(width, vertical);
+        double verticalRadius = radius * DustMath.spawnVerticalScale(width, vertical);
+        double cosPolar = 2.0D * RANDOM.nextDouble() - 1.0D;
+        double sinPolar = Math.sqrt(Math.max(0.0D, 1.0D - cosPolar * cosPolar));
         double azimuth = Math.PI * 2.0D * RANDOM.nextDouble();
-        double verticalScale = Math.min(config.width(), MAX_VERTICAL_SPAWN_RADIUS) / config.width();
-        double x = player.getX() + spawnOffsetX + radius * Math.sin(polar) * Math.cos(azimuth);
-        double y = player.getY() + SPAWN_CENTER_HEIGHT
-                + radius * verticalScale * Math.sin(polar) * Math.sin(azimuth);
-        double z = player.getZ() + spawnOffsetZ + radius * Math.cos(polar);
+        DustMotion.Frame motion = player.motion();
+        double pathFraction = RANDOM.nextDouble();
+        double x = player.x() + motion.offsetX() - motion.stepX() * pathFraction + horizontalRadius * sinPolar * Math.cos(azimuth);
+        double y = player.y() + SPAWN_CENTER_HEIGHT - motion.stepY() * pathFraction
+                + verticalRadius * sinPolar * Math.sin(azimuth);
+        double z = player.z() + motion.offsetZ() - motion.stepZ() * pathFraction + horizontalRadius * cosPolar;
 
-        double cameraX = x - player.getX();
-        double cameraY = y - player.getEyeY();
-        double cameraZ = z - player.getZ();
-        double minimumDistance = Math.min(MIN_CAMERA_DISTANCE, config.width() * 0.5D);
-        if (cameraX * cameraX + cameraY * cameraY + cameraZ * cameraZ
-                < minimumDistance * minimumDistance) {
-            return;
-        }
+        double cameraDistanceSquared = DustMath.square(x - player.eyeX()) + DustMath.square(y - player.eyeY())
+                + DustMath.square(z - player.eyeZ());
+        if (cameraDistanceSquared < DustMath.square(DustMath.minSpawnDistance(width))
+                || cameraDistanceSquared > DustMath.square(DustMath.maxDistance(width))) return;
 
-        BlockPos particlePosition = BlockPos.containing(x, y, z);
-        if (particlePosition.getY() < client.level.getMinY()
-                || particlePosition.getY() >= client.level.getMaxY()) {
-            return;
-        }
-        var state = client.level.getBlockState(particlePosition);
-        if (!state.isAir() || !state.getFluidState().isEmpty()) {
-            return;
-        }
+        spawnPosition.set((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+        if (client.level.isOutsideBuildHeight(spawnPosition) ||
+                !client.level.hasChunk(spawnPosition.getX() >> 4, spawnPosition.getZ() >> 4)) return;
+        var state = client.level.getBlockState(spawnPosition);
+        if (CaveDustParticleContext.occupiedAt(client.level, spawnPosition, state, x, y, z)) return;
 
         if (particle != null) {
             client.level.addParticle(particle, x, y, z, 0.0D, 0.0D, 0.0D);
-        } else if (CaveDustConfig.PLUME_PARTICLE_ID.equals(config.particleName())) {
-            client.particleEngine.add(new CaveDustPlumeParticle(client.level, x, y, z, 0.0D, 0.0D, 0.0D, sprites));
         } else {
-            client.particleEngine.add(new CaveDustMoteParticle(client.level, x, y, z, 0.0D, 0.0D, 0.0D, sprites));
+            DustSpawnBudget.Ticket ticket = budget.spawned(plume);
+            if (ticket == null) return;
+            try {
+                client.particleEngine.add(plume
+                        ? new CaveDustPlumeParticle(session, x, y, z, sprite, width, ticket)
+                        : new CaveDustMoteParticle(session, x, y, z, sprite, width, ticket));
+            } catch (RuntimeException | Error failure) {
+                ticket.release();
+                throw failure;
+            }
         }
     }
 
-    private static SpriteSet localSprites(Minecraft client, String particleId) {
-        String spriteName = CaveDustConfig.PLUME_PARTICLE_ID.equals(particleId) ? "big_smoke_0" : "generic_0";
-        TextureAtlasSprite sprite = client.getAtlasManager()
-                .getAtlasOrThrow(AtlasIds.PARTICLES)
+    private static TextureAtlasSprite localSprite(Minecraft client, boolean plume) {
+        String spriteName = plume ? "big_smoke_0" : "generic_0";
+        return client.getAtlasManager().getAtlasOrThrow(AtlasIds.PARTICLES)
                 .getSprite(Identifier.fromNamespaceAndPath("minecraft", spriteName));
-        return new SpriteSet() {
-            @Override public TextureAtlasSprite get(int age, int lifetime) { return sprite; }
-            @Override public TextureAtlasSprite get(RandomSource random) { return sprite; }
-            @Override public TextureAtlasSprite first() { return sprite; }
-        };
     }
 
-    private static Identifier id(String path) {
-        return Identifier.fromNamespaceAndPath(MOD_ID, path);
-    }
-
-    static CaveDustConfig config() {
-        return config;
-    }
+    private static Identifier id(String path) { return Identifier.fromNamespaceAndPath(MOD_ID, path); }
+    static CaveDustConfig config() { return config; }
 }

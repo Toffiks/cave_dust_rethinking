@@ -1,0 +1,22 @@
+{
+  "key.category.cavedust.spook": "Cave Dust Rethinking",
+  "key.cavedust.toggle": "Toggle cave dust",
+  "key.cavedust.reload": "Reload Cave Dust Rethinking config",
+  "debug.cavedust.toggle.true": "(Cave Dust) Enabled particles",
+  "debug.cavedust.toggle.false": "(Cave Dust) Disabled particles",
+  "debug.cavedust.reload": "(Cave Dust) Reloaded config",
+  "debug.cavedust.reload.failed": "(Cave Dust) Could not reload config; previous settings kept",
+  "menu.cavedust.title": "Cave Dust Rethinking",
+  "menu.cavedust.global.false": "Cave Dust Rethinking: Disabled",
+  "menu.cavedust.global.true": "Cave Dust Rethinking: Enabled",
+  "menu.cavedust.global.tooltip.false": "Enable cave dust particles?",
+  "menu.cavedust.global.tooltip.true": "Disable cave dust particles?",
+  "menu.cavedust.width": "Radius: %s",
+  "menu.cavedust.width.tooltip": "Spawn radius. Most attempts stay near your height; a wider radius also spreads some dust above and below you.",
+  "menu.cavedust.reset": "Reset settings",
+  "menu.cavedust.reset.tooltip": "Restore default settings.",
+  "menu.cavedust.particlemultiplier": "Particle amount: %s",
+  "menu.cavedust.particlemultiplier.tooltip": "Maximum spawn attempts per tick at the greatest depth.",
+  "menu.cavedust.particle": "Particle: %s",
+  "menu.cavedust.particle.tooltip": "Particle to spawn. Click to cycle."
+}

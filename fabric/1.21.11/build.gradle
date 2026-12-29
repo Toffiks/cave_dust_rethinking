@@ -19,6 +19,9 @@ loom {
     }
 }
 
+// The shared sources are Java 17 and do not load game/loader classes.
+sourceSets.client.java.srcDir('../../shared/src/main/java')
+
 repositories {
     mavenCentral()
     maven { url = 'https://api.modrinth.com/maven' }
@@ -48,3 +51,10 @@ java {
     sourceCompatibility = JavaVersion.VERSION_21
     targetCompatibility = JavaVersion.VERSION_21
 }
+
+
+apply from: '../../gradle/shared-tests.gradle'
+
+sourceSets.main.java.srcDir('../../shared/fabric-all/src/main/java')
+
+sourceSets.client.java.srcDir('../../shared/fabric-all/src/client/java')

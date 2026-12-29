@@ -1,0 +1,10 @@
+{
+  "include": [
+    {"id":"forge-1.20.1",    "project":"forge/1.20.1",     "java":17, "loader":"forge",    "versions":["1.20.1"],       "label":"1.20.1"},
+    {"id":"neoforge-1.21.1", "project":"neoforge/1.21.1",  "java":21, "loader":"neoforge", "versions":["1.21.1"],       "label":"1.21.1"},
+    {"id":"fabric-1.21.11",  "project":"fabric/1.21.11",   "java":21, "loader":"fabric",   "versions":["1.21.11"],      "label":"1.21.11"},
+    {"id":"neoforge-26.2",   "project":"neoforge/26.2",    "java":25, "loader":"neoforge", "versions":["26.2"],         "label":"26.2"},
+    {"id":"fabric-26.3",     "project":"fabric/26.3",      "java":25, "loader":"fabric",   "versions":["26.3"],         "label":"26.3"},
+    {"id":"fabric-26.4.x",   "project":"fabric/26.4.1",    "java":25, "loader":"fabric",   "versions":["26.4","26.4.1"], "label":"26.4.x"}
+  ]
+}

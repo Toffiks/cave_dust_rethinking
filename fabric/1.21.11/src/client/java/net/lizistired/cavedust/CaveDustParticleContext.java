@@ -1,198 +1,155 @@
 // SPDX-License-Identifier: MPL-2.0
 package net.lizistired.cavedust;
 
+import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
+import net.lizistired.cavedust.shared.DustEnvironmentCache;
+import net.lizistired.cavedust.shared.DustMotion;
+import net.lizistired.cavedust.shared.DustOccupancy;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
 
-import java.util.Map;
-import java.util.Queue;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
-
-/**
- * Publishes main-thread snapshots for particles and shares block-environment
- * checks between particles occupying the same block.
- */
+/** Main-thread MC adapter; async particle workers only read snapshots and cached values. */
 final class CaveDustParticleContext {
-    private static final int CACHE_LIFETIME_TICKS = 5;
-    private static final int MAX_REQUESTS_PER_TICK = 2048;
-    private static final int MAX_QUEUED_REQUESTS = 4096;
-    private static final EnvironmentSample EMPTY_ENVIRONMENT = new EnvironmentSample(false, false, 0.0D);
-    private static final PlayerSnapshot NO_PLAYER = new PlayerSnapshot(
-            false, 0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0.0D, 0.0D);
+    private static final PlayerSnapshot NO_PLAYER =
+            new PlayerSnapshot(false, false, 0, 0, 0, 0, 0, 0, DustMotion.Frame.ZERO);
+    private static volatile Session active;
 
-    private static final Map<Long, CacheEntry> ENVIRONMENT = new ConcurrentHashMap<>();
-    private static final Map<Long, Long> REQUESTED = new ConcurrentHashMap<>();
-    private static final Queue<EnvironmentRequest> REQUESTS = new ArrayBlockingQueue<>(MAX_QUEUED_REQUESTS);
+    private CaveDustParticleContext() {}
 
-    private static volatile PlayerSnapshot playerSnapshot = NO_PLAYER;
-    private static volatile long clientTick;
-    private static volatile long activeSession;
-    private static volatile ClientLevel activeLevel;
-    private static volatile int minimumBuildHeight = Integer.MAX_VALUE;
-    private static volatile int maximumBuildHeight = Integer.MIN_VALUE;
-
-    private CaveDustParticleContext() {
-    }
-
-    static void update(Minecraft client) {
+    static Session update(Minecraft client, CaveDustConfig config) {
         ClientLevel level = client.level;
         LocalPlayer player = client.player;
         if (level == null || player == null) {
             clear();
-            return;
+            return null;
         }
-
-        if (activeLevel != level) {
-            startSession(level);
+        Session session = active;
+        if (session == null || session.level != level || session.owner != player) {
+            session = new Session(level, player);
+            active = session;
         }
+        DustMotion.Frame frame = session.motion.update(player.getX(), player.getY(), player.getZ(), config.width());
+        Camera camera = client.gameRenderer.getMainCamera();
+        Vec3 eye = camera.isInitialized() && camera.entity() == client.getCameraEntity()
+                ? camera.position() : player.getEyePosition();
+        session.snapshot = new PlayerSnapshot(true, config.enabled(), player.getX(), player.getY(),
+                player.getZ(), eye.x, eye.y, eye.z, frame);
 
-        clientTick++;
-        Vec3 movement = player.getDeltaMovement();
-        playerSnapshot = new PlayerSnapshot(
-                true,
-                player.getX(), player.getY(), player.getZ(),
-                player.getX(), player.getEyeY(), player.getZ(),
-                movement.x, movement.y, movement.z);
-
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        for (int processed = 0; processed < MAX_REQUESTS_PER_TICK; processed++) {
-            EnvironmentRequest request = REQUESTS.poll();
-            if (request == null) {
-                break;
-            }
-            if (request.session() != activeSession) {
-                REQUESTED.remove(request.key(), request.session());
-                continue;
-            }
-            EnvironmentSample sample = sampleEnvironment(level, cursor, request.x(), request.y(), request.z());
-            ENVIRONMENT.put(request.key(), new CacheEntry(sample, activeSession, clientTick + CACHE_LIFETIME_TICKS));
-            REQUESTED.remove(request.key(), request.session());
-        }
-
-        if ((clientTick & 31L) == 0L) {
-            long oldestUsefulTick = clientTick - CACHE_LIFETIME_TICKS * 4L;
-            ENVIRONMENT.entrySet().removeIf(entry -> entry.getValue().session() != activeSession
-                    || entry.getValue().expiresAt() < oldestUsefulTick);
-        }
+        session.heat.clear();
+        session.environment.tick(session::sampleEnvironment);
+        return session;
     }
 
-    static void clear() {
-        if (activeLevel == null) {
-            playerSnapshot = NO_PLAYER;
-            return;
-        }
-        startSession(null);
-    }
-
-    private static void startSession(ClientLevel level) {
-        // Publish the inactive state first so an old async particle cannot join the next session.
-        activeLevel = null;
-        long nextSession = activeSession + 1L;
-        activeSession = nextSession == 0L ? 1L : nextSession;
-        playerSnapshot = NO_PLAYER;
-        clientTick = 0L;
-        ENVIRONMENT.clear();
-        REQUESTED.clear();
-        REQUESTS.clear();
-        if (level != null) {
-            minimumBuildHeight = level.getMinY();
-            maximumBuildHeight = level.getMaxY();
-        } else {
-            minimumBuildHeight = Integer.MAX_VALUE;
-            maximumBuildHeight = Integer.MIN_VALUE;
-        }
-        activeLevel = level;
-    }
-
+    static void clear() { active = null; }
+    static Session session() { return active; }
     static PlayerSnapshot player() {
-        return playerSnapshot;
+        Session session = active;
+        return session == null ? NO_PLAYER : session.snapshot;
     }
 
-    static EnvironmentSample environmentAt(ClientLevel requesterLevel, double x, double y, double z) {
-        long session = activeSession;
-        if (session == 0L || requesterLevel != activeLevel) {
-            return EMPTY_ENVIRONMENT;
-        }
-
-        int blockX = (int) Math.floor(x);
-        int blockY = (int) Math.floor(y);
-        int blockZ = (int) Math.floor(z);
-        if (blockY < minimumBuildHeight || blockY >= maximumBuildHeight) {
-            return EMPTY_ENVIRONMENT;
-        }
-        long key = BlockPos.asLong(blockX, blockY, blockZ);
-        CacheEntry entry = ENVIRONMENT.get(key);
-        boolean expired = entry == null || entry.session() != session || entry.expiresAt() <= clientTick;
-        if (expired) {
-            requestEnvironment(key, session, blockX, blockY, blockZ);
-        }
-        return expired ? EMPTY_ENVIRONMENT : entry.sample();
+    record PlayerSnapshot(boolean available, boolean enabled, double x, double y, double z,
+                          double eyeX, double eyeY, double eyeZ, DustMotion.Frame motion) {
+        double movementX() { return motion.dx(); }
+        double movementY() { return motion.dy(); }
+        double movementZ() { return motion.dz(); }
     }
 
-    private static void requestEnvironment(long key, long session, int x, int y, int z) {
-        Long requestedSession = REQUESTED.get(key);
-        if (requestedSession != null && requestedSession == session) {
-            return;
+    static final class Session {
+        final ClientLevel level;
+        final LocalPlayer owner;
+        final DustMotion motion = new DustMotion();
+        final DustEnvironmentCache environment;
+        final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        final Long2DoubleOpenHashMap heat = new Long2DoubleOpenHashMap();
+        volatile PlayerSnapshot snapshot = NO_PLAYER;
+
+        Session(ClientLevel level, LocalPlayer owner) {
+            this.level = level;
+            this.owner = owner;
+            environment = new DustEnvironmentCache(level.getMinY(), level.getMaxY());
+            heat.defaultReturnValue(Double.NaN);
         }
 
-        boolean registered = requestedSession == null
-                ? REQUESTED.putIfAbsent(key, session) == null
-                : REQUESTED.replace(key, requestedSession, session);
-        if (!registered) {
-            return;
+        PlayerSnapshot player() { return active == this ? snapshot : NO_PLAYER; }
+
+        DustEnvironmentCache.Sample environmentAt(double x, double y, double z) {
+            return active == this ? environment.get((int) Math.floor(x), (int) Math.floor(y),
+                    (int) Math.floor(z)) : DustEnvironmentCache.BLOCKED;
         }
 
-        if (!REQUESTS.offer(new EnvironmentRequest(session, key, x, y, z))) {
-            REQUESTED.remove(key, session);
+        private DustEnvironmentCache.Sample sampleEnvironment(int x, int y, int z) {
+            cursor.set(x, y, z);
+            if (!level.isInsideBuildHeight(y) || !level.hasChunk(x >> 4, z >> 4)) {
+                return DustEnvironmentCache.BLOCKED;
+            }
+            BlockState center = level.getBlockState(cursor);
+            DustOccupancy occupancy = occupancy(level, cursor, center);
+            if (occupancy.isFull()) return DustEnvironmentCache.BLOCKED;
+            boolean seesSky = level.canSeeSky(cursor);
+            double centerHeat = heatOfState(center);
+            heat.put(BlockPos.asLong(x, y, z), centerHeat);
+            double heatStrength = centerHeat
+                    + heatValueAt(x, y + 1, z) * 0.5D
+                    + heatValueAt(x, y - 1, z) * 0.5D
+                    + heatValueAt(x, y, z - 1) * 0.5D
+                    + heatValueAt(x, y, z + 1) * 0.5D
+                    + heatValueAt(x + 1, y, z) * 0.5D
+                    + heatValueAt(x - 1, y, z) * 0.5D;
+            return new DustEnvironmentCache.Sample(true, seesSky, heatStrength, occupancy);
+        }
+
+        private double heatValueAt(int x, int y, int z) {
+            if (!level.isInsideBuildHeight(y) || !level.hasChunk(x >> 4, z >> 4)) return 0.0D;
+            long key = BlockPos.asLong(x, y, z);
+            double value = heat.get(key);
+            if (!Double.isNaN(value)) return value;
+            cursor.set(x, y, z);
+            value = heatOfState(level.getBlockState(cursor));
+            heat.put(key, value);
+            return value;
         }
     }
 
-    private static EnvironmentSample sampleEnvironment(ClientLevel level, BlockPos.MutableBlockPos cursor,
-                                                       int x, int y, int z) {
-        cursor.set(x, y, z);
-        boolean seesSky = level.canSeeSky(cursor);
-        double heatStrength = heatValueAt(level, cursor, x, y, z)
-                + heatValueAt(level, cursor, x, y + 1, z) * 0.5D
-                + heatValueAt(level, cursor, x, y - 1, z) * 0.5D
-                + heatValueAt(level, cursor, x, y, z - 1) * 0.5D
-                + heatValueAt(level, cursor, x, y, z + 1) * 0.5D
-                + heatValueAt(level, cursor, x + 1, y, z) * 0.5D
-                + heatValueAt(level, cursor, x - 1, y, z) * 0.5D;
-        return new EnvironmentSample(true, seesSky, heatStrength);
+    /**
+     * World queries only on the client thread. Air/full cubes need no new
+     * geometry; partial collision and fluid volumes are copied as immutable boxes.
+     */
+    static DustOccupancy occupancy(BlockGetter level, BlockPos position, BlockState state) {
+        var fluid = state.getFluidState();
+        if (state.isAir() && fluid.isEmpty()) return DustOccupancy.EMPTY;
+        var collision = state.getCollisionShape(level, position);
+        if (collision == Shapes.block()) return DustOccupancy.FULL;
+        var fluidShape = fluid.isEmpty() ? Shapes.empty() : fluid.getShape(level, position);
+        if (fluidShape == Shapes.block()) return DustOccupancy.FULL;
+        if (collision.isEmpty() && fluidShape.isEmpty()) return DustOccupancy.EMPTY;
+        DustOccupancy.Builder builder = new DustOccupancy.Builder();
+        if (!collision.isEmpty()) collision.forAllBoxes(builder::add);
+        if (!fluidShape.isEmpty()) fluidShape.forAllBoxes(builder::add);
+        return builder.build();
     }
 
-    private static double heatValueAt(ClientLevel level, BlockPos.MutableBlockPos cursor, int x, int y, int z) {
-        if (y < minimumBuildHeight || y >= maximumBuildHeight) {
-            return 0.0D;
-        }
-        cursor.set(x, y, z);
-        BlockState state = level.getBlockState(cursor);
+    static boolean occupiedAt(BlockGetter level, BlockPos position, BlockState state,
+                              double x, double y, double z) {
+        return occupancy(level, position, state).containsAt(x, y, z);
+    }
+
+    static double heatOfState(BlockState state) {
         if (state.is(Blocks.LAVA)) return 0.4D;
         if (state.is(Blocks.MAGMA_BLOCK)) return 0.2D;
-        if (state.is(Blocks.CAMPFIRE)) return 0.25D;
-        if (state.is(Blocks.SOUL_CAMPFIRE)) return 0.2D;
+        if (state.is(Blocks.CAMPFIRE) || state.is(Blocks.SOUL_CAMPFIRE)) {
+            return state.getValue(BlockStateProperties.LIT)
+                    ? (state.is(Blocks.SOUL_CAMPFIRE) ? 0.2D : 0.25D) : 0.0D;
+        }
         if (state.is(Blocks.TORCH) || state.is(Blocks.WALL_TORCH)) return 0.1D;
         return 0.0D;
-    }
-
-    record PlayerSnapshot(boolean available,
-                          double x, double y, double z,
-                          double eyeX, double eyeY, double eyeZ,
-                          double movementX, double movementY, double movementZ) {
-    }
-
-    record EnvironmentSample(boolean available, boolean seesSky, double heatStrength) {
-    }
-
-    private record EnvironmentRequest(long session, long key, int x, int y, int z) {
-    }
-
-    private record CacheEntry(EnvironmentSample sample, long session, long expiresAt) {
     }
 }

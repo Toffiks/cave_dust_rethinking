@@ -22,21 +22,22 @@ final class CaveDustConfigScreen extends Screen {
 
     @Override
     protected void init() {
-        int left = (this.width - 200) / 2;
-        int row = (this.height - (20 + 5 * 24)) / 2;
+        int controlWidth = Math.max(100, Math.min(200, this.width - 16));
+        int left = (this.width - controlWidth) / 2;
+        int row = Math.max(26, (this.height - (20 + 5 * 24)) / 2);
 
         Button enabled = Button.builder(enabledText(), button -> {
                     config.toggleEnabled();
                     button.setMessage(enabledText());
                     button.setTooltip(enabledTooltip());
                 })
-                .bounds(left, row, 200, 20)
+                .bounds(left, row, controlWidth, 20)
                 .tooltip(enabledTooltip())
                 .build();
         this.addRenderableWidget(enabled);
 
         row += 24;
-        IntSlider amount = new IntSlider(left, row, 1, 100, config.particleMultiplier(),
+        IntSlider amount = new IntSlider(left, row, controlWidth, 1, 100, config.particleMultiplier(),
                 "menu.cavedust.particlemultiplier", config::setParticleMultiplier);
         amount.setTooltip(Tooltip.create(Component.translatable("menu.cavedust.particlemultiplier.tooltip")));
         this.addRenderableWidget(amount);
@@ -46,13 +47,13 @@ final class CaveDustConfigScreen extends Screen {
                     config.iterateParticle();
                     button.setMessage(particleText());
                 })
-                .bounds(left, row, 200, 20)
+                .bounds(left, row, controlWidth, 20)
                 .tooltip(Tooltip.create(Component.translatable("menu.cavedust.particle.tooltip")))
                 .build();
         this.addRenderableWidget(particle);
 
         row += 24;
-        IntSlider radius = new IntSlider(left, row, 1, 50, config.width(),
+        IntSlider radius = new IntSlider(left, row, controlWidth, 1, 50, config.width(),
                 "menu.cavedust.width", config::setWidth);
         radius.setTooltip(Tooltip.create(Component.translatable("menu.cavedust.width.tooltip")));
         this.addRenderableWidget(radius);
@@ -66,14 +67,14 @@ final class CaveDustConfigScreen extends Screen {
                     particle.setMessage(particleText());
                     radius.setCurrent(config.width());
                 })
-                .bounds(left, row, 200, 20)
+                .bounds(left, row, controlWidth, 20)
                 .tooltip(Tooltip.create(Component.translatable("menu.cavedust.reset.tooltip")))
                 .build());
 
         row += 24;
         this.addRenderableWidget(Button.builder(
                         Component.translatable("gui.done"), button -> this.onClose())
-                .bounds(left, row, 200, 20)
+                .bounds(left, row, controlWidth, 20)
                 .build());
     }
 
@@ -104,7 +105,7 @@ final class CaveDustConfigScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         super.render(graphics, mouseX, mouseY, partialTick);
-        graphics.drawCenteredString(this.font, this.title, this.width / 2, 30, 0xFFFFFF);
+        graphics.drawCenteredString(this.font, this.title, this.width / 2, Math.max(8, (this.height - (20 + 5 * 24)) / 2 - 18), 0xFFFFFF);
     }
 
     private static final class IntSlider extends AbstractSliderButton {
@@ -113,9 +114,9 @@ final class CaveDustConfigScreen extends Screen {
         private final String translationKey;
         private final IntConsumer consumer;
 
-        private IntSlider(int x, int y, int minimum, int maximum, int current,
+        private IntSlider(int x, int y, int width, int minimum, int maximum, int current,
                           String translationKey, IntConsumer consumer) {
-            super(x, y, 200, 20, Component.empty(), normalize(minimum, maximum, current));
+            super(x, y, width, 20, Component.empty(), normalize(minimum, maximum, current));
             this.minimum = minimum;
             this.maximum = maximum;
             this.translationKey = translationKey;

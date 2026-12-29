@@ -190,3 +190,7 @@ idea {
         downloadJavadoc = true
     }
 }
+
+// Independent loader project; shared sources are compiled against this target's Java/MC APIs.
+sourceSets.main.java.srcDirs += [file('../../shared/src/main/java'), file('../../shared/legacy/src/main/java')]
+apply from: '../../gradle/shared-tests.gradle'
